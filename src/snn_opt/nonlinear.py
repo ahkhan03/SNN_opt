@@ -463,6 +463,303 @@ def box_projector(lower, upper,
                                                         "euclidean_project": project})
 
 
+def box_sum_project(y, lower, upper, total):
+    """Exact Euclidean projection onto ``{lower <= x <= upper, sum(x) = total}``.
+
+    Returns ``(x, info)``. ``x = clip(y - tau, lower, upper)`` where ``tau`` is
+    the root of the piecewise-linear, non-increasing
+    ``phi(tau) = sum(clip(y - tau, lower, upper)) - total``. The breakpoints
+    ``y - upper`` and ``y - lower`` are sorted, the bracketing segment is
+    found, and its linear piece is solved in closed form, so the call is
+    finite with no inner loop that can fail to converge.
+
+    ``info`` has ``status`` (``"ok"`` or ``"infeasible"``), ``tau``,
+    ``n_low`` and ``n_high`` (coordinates clamped at a bound) and ``n_free``.
+    An infeasible total (outside ``[sum(lower), sum(upper)]`` by more than
+    rounding) returns the clipped point and ``status="infeasible"``; it is
+    never silently clipped into a feasible-looking answer.
+    """
+    y = np.asarray(y, dtype=float).reshape(-1)
+    lo = np.asarray(lower, dtype=float).reshape(-1)
+    hi = np.asarray(upper, dtype=float).reshape(-1)
+    total = float(total)
+    slack = 8.0 * np.finfo(float).eps * max(1.0, float(np.sum(np.abs(hi))),
+                                             float(np.sum(np.abs(lo))), abs(total))
+    if total < lo.sum() - slack or total > hi.sum() + slack:
+        x = np.clip(y, lo, hi)
+        return x, {"status": "infeasible", "tau": float("nan"),
+                   "n_low": int(np.sum(x <= lo)), "n_high": int(np.sum(x >= hi)),
+                   "n_free": 0}
+    if total <= lo.sum():
+        x = lo.copy()
+        return x, {"status": "ok", "tau": float("nan"), "n_low": x.size,
+                   "n_high": 0, "n_free": 0}
+    if total >= hi.sum():
+        x = hi.copy()
+        return x, {"status": "ok", "tau": float("nan"), "n_low": 0,
+                   "n_high": x.size, "n_free": 0}
+    breaks = np.sort(np.concatenate((y - hi, y - lo)))
+    # phi at every breakpoint; phi is non-increasing, phi(breaks[0]) > 0.
+    phi = np.clip(y[None, :] - breaks[:, None], lo[None, :], hi[None, :]).sum(axis=1) - total
+    j = int(np.searchsorted(-phi, 0.0, side="left"))   # first index with phi <= 0
+    j = min(max(j, 1), breaks.size - 1)
+    mid = 0.5 * (breaks[j - 1] + breaks[j])
+    z = y - mid
+    up = z >= hi
+    low = z <= lo
+    free = ~(up | low)
+    nf = int(free.sum())
+    if nf == 0:  # zero-length segment: the root is the breakpoint itself
+        tau = float(breaks[j])
+    else:
+        tau = (float(y[free].sum()) + float(hi[up].sum()) + float(lo[low].sum())
+               - total) / nf
+    x = np.clip(y - tau, lo, hi)
+    resid = total - float(x.sum())
+    fr = (x > lo) & (x < hi)
+    if fr.any() and resid != 0.0:
+        x[fr] += resid / int(fr.sum())
+        x = np.clip(x, lo, hi)
+    return x, {"status": "ok", "tau": float(tau), "n_low": int(np.sum(x <= lo)),
+               "n_high": int(np.sum(x >= hi)), "n_free": int(np.sum((x > lo) & (x < hi)))}
+
+
+def box_sum_projector(coordinates: Sequence[int], lower, upper, total: float,
+                      name: str = "box_sum") -> ProjectorCandidate:
+    """Exact projector onto one block ``lower <= x[coordinates] <= upper``,
+    ``sum(x[coordinates]) = total``.
+
+    The block uses its own coordinates, so one candidate per block gives the
+    exact product-set projection. Finite and closed form (see
+    :func:`box_sum_project`); an infeasible ``total`` raises at construction.
+    The latest call's diagnostics are in ``last_diagnostics``
+    (``tau``, ``n_low``, ``n_high``, ``n_free``, ``moved``). Python backend only.
+    """
+    coords = _normalise_coordinates(coordinates)
+    if coords is None or len(coords) == 0:
+        raise ValueError("box_sum_projector needs a non-empty coordinate block")
+    size = len(coords)
+    lo = np.broadcast_to(_box_bound(lower, "lower"), (size,)).copy()
+    hi = np.broadcast_to(_box_bound(upper, "upper"), (size,)).copy()
+    if np.any(lo > hi):
+        raise ValueError("box lower bound exceeds upper bound")
+    total = float(total)
+    if not np.isfinite(total) or not (np.all(np.isfinite(lo)) and np.all(np.isfinite(hi))):
+        raise ValueError("box_sum_projector needs finite bounds and total")
+    _, probe = box_sum_project(np.zeros(size), lo, hi, total)
+    if probe["status"] != "ok":
+        raise ValueError(
+            f"box_sum_projector total {total} is outside [{lo.sum()}, {hi.sum()}]")
+    idx = list(coords)
+    diagnostics = {"status": "ok", "tau": float("nan"), "n_low": 0, "n_high": 0,
+                   "n_free": 0, "moved": False}
+
+    def project(x: np.ndarray) -> np.ndarray:
+        arr = np.asarray(x, dtype=float).reshape(-1)
+        if max(idx) >= arr.size:
+            raise ValueError("box_sum projector coordinate exceeds state dimension")
+        local, info = box_sum_project(arr[idx], lo, hi, total)
+        diagnostics.update(info)
+        diagnostics["moved"] = bool(np.any(local != arr[idx]))
+        out = arr.copy()
+        out[idx] = local
+        return out
+
+    def _local_slacks(x: np.ndarray):
+        arr = np.asarray(x, dtype=float).reshape(-1)[idx]
+        return arr - lo, hi - arr
+
+    def slack(x: np.ndarray) -> float:
+        below, above = _local_slacks(x)
+        return float(min(np.min(np.minimum(below, above)),
+                         -abs(float(np.asarray(x, dtype=float).reshape(-1)[idx].sum()) - total)))
+
+    def normal(x: np.ndarray) -> Optional[np.ndarray]:
+        below, above = _local_slacks(x)
+        tight = np.minimum(below, above)
+        k = int(np.argmin(tight))
+        if tight[k] > 0.0:
+            return None
+        out = np.zeros(np.asarray(x).size, dtype=float)
+        out[idx[k]] = 1.0 if above[k] <= below[k] else -1.0
+        return out
+
+    candidate = ProjectorCandidate(
+        project=project, name=name, coordinates=coords, normal=normal,
+        kkt_data={"slack": slack, "normal": normal, "set": "box_sum",
+                  "single_shot": True,
+                  "lower": lo.copy(), "upper": hi.copy(), "total": total,
+                  "euclidean_project": project})
+    object.__setattr__(candidate, "last_diagnostics", diagnostics)
+    return candidate
+
+
+def _batched_box_sum(y, lo, hi, tot):
+    """Row-wise exact projection onto ``{lo <= x <= hi, sum(x) = tot}``.
+
+    ``y, lo, hi`` are ``(B, P)``; ``tot`` is ``(B,)`` and every total must be
+    feasible. Same algorithm as :func:`box_sum_project`, vectorised over B.
+    Returns ``(x, tau, n_free)``.
+    """
+    B, P = y.shape
+    breaks = np.sort(np.concatenate((y - hi, y - lo), axis=1), axis=1)
+    phi = (np.clip(y[:, None, :] - breaks[:, :, None], lo[:, None, :], hi[:, None, :])
+           .sum(axis=2) - tot[:, None])
+    j = np.clip((phi > 0.0).sum(axis=1), 1, 2 * P - 1)
+    rows = np.arange(B)
+    mid = 0.5 * (breaks[rows, j - 1] + breaks[rows, j])
+    z = y - mid[:, None]
+    up = z >= hi
+    low = z <= lo
+    free = ~(up | low)
+    nf = free.sum(axis=1)
+    num = (np.where(free, y, 0.0).sum(axis=1) + np.where(up, hi, 0.0).sum(axis=1)
+           + np.where(low, lo, 0.0).sum(axis=1) - tot)
+    tau = np.where(nf > 0, num / np.maximum(nf, 1), breaks[rows, j])
+    x = np.clip(y - tau[:, None], lo, hi)
+    # Totals on the boundary of the feasible range: the answer is the bound vector.
+    x = np.where((tot <= lo.sum(axis=1))[:, None], lo, x)
+    x = np.where((tot >= hi.sum(axis=1))[:, None], hi, x)
+    resid = tot - x.sum(axis=1)
+    fr = (x > lo) & (x < hi)
+    nfr = fr.sum(axis=1)
+    x = np.where(fr & (nfr > 0)[:, None], x + (resid / np.maximum(nfr, 1))[:, None], x)
+    x = np.clip(x, lo, hi)
+    return x, tau, nfr
+
+
+def block_box_sum_projector(blocks, lower, upper, totals,
+                            name: str = "block_box_sum",
+                            record_history: bool = False) -> ProjectorCandidate:
+    """ONE exact projector for many disjoint blocks, each ``lower <= x_k <= upper``,
+    ``sum(x_k) = totals[k]``.
+
+    ``blocks`` is a list of coordinate lists (sizes may differ); ``lower`` and
+    ``upper`` are a scalar, one array over all block coordinates in block order,
+    or a list of per-block arrays; ``totals`` has one entry per block. Blocks of
+    equal size are projected together with one sort per row, so a call is
+    O(M P^2) vectorised work with no per-block Python loop and no inner
+    iteration. An infeasible total raises at construction.
+
+    ``last_diagnostics`` holds per-block arrays ``tau``, ``n_low``, ``n_high``,
+    ``n_free``, ``moved`` for the latest call; with ``record_history=True`` each
+    call is also appended to ``history`` (a list of such dicts). The candidate
+    is a direct exact projector (``kkt_data['euclidean_project']``) flagged
+    ``single_shot``: the solver applies it once per step, unconditionally.
+    Python backend only.
+    """
+    blocks = [list(map(int, b)) for b in blocks]
+    if not blocks or any(len(b) == 0 for b in blocks):
+        raise ValueError("block_box_sum_projector needs non-empty blocks")
+    flat = [i for b in blocks for i in b]
+    if len(set(flat)) != len(flat):
+        raise ValueError("block coordinates must be disjoint")
+    sizes = [len(b) for b in blocks]
+
+    def per_coord(v, label):
+        if isinstance(v, (list, tuple)) and len(v) == len(blocks) and \
+                all(np.ndim(t) >= 1 for t in v) and all(np.size(t) == sz for t, sz in zip(v, sizes)):
+            return [np.asarray(t, dtype=float).reshape(-1) for t in v]
+        arr = np.asarray(v, dtype=float).reshape(-1)
+        if arr.size == 1:
+            return [np.full(sz, arr[0]) for sz in sizes]
+        if arr.size != len(flat):
+            raise ValueError(f"{label} must be a scalar, one value per coordinate, or per-block arrays")
+        out, o = [], 0
+        for sz in sizes:
+            out.append(arr[o:o + sz].copy())
+            o += sz
+        return out
+
+    lo_b = per_coord(lower, "lower")
+    hi_b = per_coord(upper, "upper")
+    tot = np.asarray(totals, dtype=float).reshape(-1)
+    if tot.size == 1:
+        tot = np.full(len(blocks), float(tot[0]))
+    if tot.size != len(blocks):
+        raise ValueError("totals needs one entry per block")
+    for k in range(len(blocks)):
+        if np.any(lo_b[k] > hi_b[k]):
+            raise ValueError("box lower bound exceeds upper bound")
+        slack = 8.0 * np.finfo(float).eps * max(1.0, abs(tot[k]), np.abs(hi_b[k]).sum())
+        if not np.isfinite(tot[k]) or tot[k] < lo_b[k].sum() - slack or tot[k] > hi_b[k].sum() + slack:
+            raise ValueError(
+                f"block {k}: total {tot[k]} is outside [{lo_b[k].sum()}, {hi_b[k].sum()}]")
+    groups = {}
+    for k, sz in enumerate(sizes):
+        groups.setdefault(sz, []).append(k)
+    packed = []
+    for ks in groups.values():
+        packed.append((np.array(ks), np.array([blocks[k] for k in ks]),
+                       np.array([lo_b[k] for k in ks]), np.array([hi_b[k] for k in ks]),
+                       tot[ks]))
+    coords = sorted(flat)
+    nb = len(blocks)
+    diagnostics = {"tau": np.full(nb, np.nan), "n_low": np.zeros(nb, int),
+                   "n_high": np.zeros(nb, int), "n_free": np.zeros(nb, int),
+                   "moved": np.zeros(nb, bool)}
+    history = []
+
+    def project(x: np.ndarray) -> np.ndarray:
+        arr = np.asarray(x, dtype=float).reshape(-1)
+        if max(coords) >= arr.size:
+            raise ValueError("block_box_sum projector coordinate exceeds state dimension")
+        out = arr.copy()
+        d = {"tau": np.full(nb, np.nan), "n_low": np.zeros(nb, int),
+             "n_high": np.zeros(nb, int), "n_free": np.zeros(nb, int),
+             "moved": np.zeros(nb, bool)}
+        for ks, idx, lo, hi, t in packed:
+            y = arr[idx]
+            xp, tau, nfr = _batched_box_sum(y, lo, hi, t)
+            out[idx] = xp
+            d["tau"][ks] = tau
+            d["n_low"][ks] = (xp <= lo).sum(axis=1)
+            d["n_high"][ks] = (xp >= hi).sum(axis=1)
+            d["n_free"][ks] = nfr
+            d["moved"][ks] = (xp != y).any(axis=1)
+        diagnostics.update(d)
+        if record_history:
+            history.append({k: v.copy() for k, v in d.items()})
+        return out
+
+    def _slack_parts(x):
+        arr = np.asarray(x, dtype=float).reshape(-1)
+        vals = []
+        for k, b in enumerate(blocks):
+            v = arr[b]
+            vals.append(np.minimum(v - lo_b[k], hi_b[k] - v).min())
+            vals.append(-abs(v.sum() - tot[k]))
+        return np.array(vals)
+
+    def slack(x: np.ndarray) -> float:
+        return float(_slack_parts(x).min())
+
+    def normal(x: np.ndarray) -> Optional[np.ndarray]:
+        arr = np.asarray(x, dtype=float).reshape(-1)
+        best, bi, sgn = np.inf, None, 1.0
+        for k, b in enumerate(blocks):
+            v = arr[b]
+            below, above = v - lo_b[k], hi_b[k] - v
+            t = np.minimum(below, above)
+            q = int(np.argmin(t))
+            if t[q] < best:
+                best, bi, sgn = t[q], b[q], (1.0 if above[q] <= below[q] else -1.0)
+        if best > 0.0:
+            return None
+        out = np.zeros(arr.size, dtype=float)
+        out[bi] = sgn
+        return out
+
+    candidate = ProjectorCandidate(
+        project=project, name=name, coordinates=coords, normal=normal,
+        kkt_data={"slack": slack, "normal": normal, "set": "block_box_sum",
+                  "single_shot": True, "totals": tot.copy(),
+                  "euclidean_project": project})
+    object.__setattr__(candidate, "last_diagnostics", diagnostics)
+    object.__setattr__(candidate, "history", history)
+    return candidate
+
+
 def _soc_polar_projector(mu: float) -> Callable[[np.ndarray], np.ndarray]:
     """Return the Euclidean projector onto the polar of ``||z|| <= mu*t``.
 

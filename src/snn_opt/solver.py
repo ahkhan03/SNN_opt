@@ -1004,10 +1004,15 @@ class SNNSolver:
         self._nonlinear_candidates = tuple(
             getattr(self.problem, "nonlinear_candidates", ()) or ())
         self._native_descriptor_cache = None
+        # Single-shot mode: only direct exact projectors on disjoint coordinates
+        # and no rows or scalar box, so one projection per Euler step IS the
+        # exact set projection and the greedy winner sweep is not needed.
+        self._single_shot = self._single_shot_eligible()
         if self._nonlinear_candidates:
             unsupported = []
             native_backend = self.config.backend in _C_BACKENDS
-            if not native_backend and not self.config.record_trajectory:
+            if (not native_backend and not self.config.record_trajectory
+                    and not self._single_shot):
                 unsupported.append("record_trajectory=False (lean path)")
             if self.config.transform is not None:
                 unsupported.append("transform")
@@ -4528,6 +4533,9 @@ class SNNSolver:
         projection (separable, so the clip IS the projection).
         """
         if self._nonlinear_candidates:
+            if self._single_shot:
+                return self._project_single_shot(
+                    x, build_info=build_info, outer_iteration=outer_iteration)
             return self._project_adaptive_extended(
                 x, build_info=build_info, outer_iteration=outer_iteration)
         cfg = self.config
@@ -4658,6 +4666,67 @@ class SNNSolver:
             if self._joint_max_violation(x_proj) > tol:
                 self._projection_budget_exhausted = True
 
+        return x_proj, n_iters, spike_info
+
+    def _single_shot_eligible(self) -> bool:
+        """True when each step may apply its exact projectors once, unconditionally.
+
+        Requires no rows, no scalar box, and candidates that are all projectors
+        flagged ``kkt_data['single_shot']`` (a direct, non-iterative exact
+        projector) on pairwise disjoint declared coordinates.
+        """
+        cands = self._nonlinear_candidates
+        if not cands:
+            return False
+        cfg = self.config
+        if (self.problem.n_constraints != 0 or cfg.lower_bound is not None
+                or cfg.upper_bound is not None):
+            return False
+        seen = set()
+        for cand in cands:
+            data = getattr(cand, "kkt_data", None)
+            if (getattr(cand, "kind", None) != "set" or not isinstance(data, dict)
+                    or not data.get("single_shot")
+                    or not callable(data.get("euclidean_project"))):
+                return False
+            coords = getattr(cand, "coordinates", None)
+            if coords is None:
+                return False
+            coords = set(coords)
+            if seen & coords:
+                return False
+            seen |= coords
+        return True
+
+    def _project_single_shot(self, x: np.ndarray, build_info: bool = True,
+                             outer_iteration: int = 0
+                             ) -> Tuple[np.ndarray, int, List[dict]]:
+        """Apply every disjoint exact projector exactly once: x -> P_X(x).
+
+        No tolerance dead zone and no idempotence test, so the Euler loop is
+        literally ``x+ = P_X(x - alpha grad f(x))``. An event is counted for
+        each candidate whose projection moved the point.
+        """
+        x_proj = np.asarray(x, dtype=float).copy()
+        spike_info: List[dict] = []
+        n_iters = 0
+        for q, cand in enumerate(self._nonlinear_candidates):
+            before = x_proj
+            after = self._candidate_vector(
+                cand.project(before), cand,
+                label=f"{q} ({getattr(cand, 'name', 'set')!r}) projection")
+            delta = after - before
+            if np.any(delta != 0.0):
+                dist = float(np.linalg.norm(delta))
+                self._observe_nonlinear_event("set", q, outer_iteration, n_iters, dist)
+                n_iters += 1
+                if build_info:
+                    spike_info.append({
+                        "constraints": np.array([self._candidate_id(q)], dtype=int),
+                        "delta_x": delta,
+                        "violations": np.array([dist], dtype=float),
+                    })
+            x_proj = after
         return x_proj, n_iters, spike_info
 
     def _project_adaptive_extended(self, x: np.ndarray,
