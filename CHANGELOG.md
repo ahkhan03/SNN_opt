@@ -6,6 +6,39 @@ All notable changes to `snn_opt` are documented in this file. The format follows
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-13
+
+### Added
+
+- **Exact box-and-sum block projection.** `box_sum_project` returns the
+  Euclidean projection onto `{lower <= x <= upper, sum(x) = total}` in closed
+  form (a breakpoint search on the piecewise-linear `phi(tau)`, no inner
+  iteration). `box_sum_projector` wraps one block as a projector candidate,
+  and `block_box_sum_projector` projects many disjoint blocks of mixed sizes
+  in one vectorised call. An infeasible total raises at construction.
+- **Single-shot projection path.** When a problem has no rows and no scalar
+  box, and every nonlinear candidate is a direct exact projector
+  (`kkt_data['single_shot']`) on disjoint coordinates, `SNNSolver` applies
+  each projector once per step, so the loop is exactly
+  `x+ = P_X(x - alpha grad f(x))`. The greedy sweep, which converges to a
+  wrong point on box-intersect-sum blocks, is not used there.
+- **KV260 v09c block route** (`fpga/kv260_v09c_block`): the v09b kernel plus
+  an exact per-block box-and-sum projector in fixed point (`proj_mode 1`,
+  blocks of up to 8 coordinates, n <= 128), with its `MSRPBK1` bundle format,
+  bundle writer and scaling adapter (`tools/board/block_bundle.py`,
+  `block_adapter.py`), an independent integer model, and the matching block
+  route in `fpga/cpu_baseline`. The row route is byte-identical to v09b.
+  Qualified on the board at 200 MHz; `fpga/CURRENT` names it as the
+  polyhedral `block_` lineage.
+
+### Fixed
+
+- Version derivation (build and runtime) considers only `v*` release tags.
+  The default `git describe` matched any tag containing a digit, so a
+  non-release tag on the nearest commit (for example a downstream pin
+  `paper/<slug>/<date>`) was parsed as a version and every build and import
+  from that checkout failed to derive one.
+
 ## [0.11.2] - 2026-11-09
 
 ### Added

@@ -66,6 +66,13 @@ where = ["src"]
 # plausible upload.
 version_file = "src/snn_opt/_version.py"
 
+# Only release tags name a version. Other tags reachable from a commit (a
+# downstream pin such as paper/<slug>/<date>, or an evidence tag) must not be
+# parsed as one: the default describe matches any tag containing a digit, so
+# such a tag on the nearest commit broke every build from that commit.
+[tool.setuptools_scm.scm.git]
+describe_command = ["git", "describe", "--dirty", "--tags", "--long", "--abbrev=40", "--match", "v[0-9]*"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-ra --strict-markers"

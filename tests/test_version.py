@@ -22,7 +22,7 @@ from pathlib import Path
 import pytest
 
 from snn_opt import __version__
-from snn_opt._version_source import VERSION_NOT_DERIVED
+from snn_opt._version_source import RELEASE_DESCRIBE_COMMAND, VERSION_NOT_DERIVED
 
 ROOT = Path(__file__).resolve().parents[1]
 _EXACT_TAG = re.compile(r"v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)")
@@ -187,12 +187,23 @@ def test_symlinked_package_dir_uses_the_checkout(tmp_path):
     assert _resolve_in(repo / "src") == "1.2.3"
 
 
+def test_build_and_runtime_describe_only_release_tags():
+    """The build (pyproject.toml) and the runtime derivation use one describe
+    command, restricted to release tags."""
+    tomllib = pytest.importorskip("tomllib")
+    with open(ROOT / "pyproject.toml", "rb") as fh:
+        cfg = tomllib.load(fh)["tool"]["setuptools_scm"]
+    assert cfg["scm"]["git"]["describe_command"] == RELEASE_DESCRIBE_COMMAND
+    assert RELEASE_DESCRIBE_COMMAND[-2:] == ["--match", "v[0-9]*"]
+
+
 def test_version_matches_git():
     if not _in_git_checkout():
         pytest.skip("not a git checkout (sdist or installed wheel)")
     from setuptools_scm import get_version
 
-    derived = get_version(root=ROOT)
+    derived = get_version(
+        root=ROOT, scm={"git": {"describe_command": RELEASE_DESCRIBE_COMMAND}})
     assert __version__ == derived
     assert VERSION_NOT_DERIVED not in __version__
     assert __version__ != "unknown"
@@ -236,7 +247,8 @@ def test_sdist_rebuilds_to_the_same_version_without_git():
         pytest.skip("need a git checkout to build the source distribution")
     from setuptools_scm import get_version
 
-    derived = get_version(root=ROOT)
+    derived = get_version(
+        root=ROOT, scm={"git": {"describe_command": RELEASE_DESCRIBE_COMMAND}})
     env = os.environ.copy()
     env.pop("SETUPTOOLS_SCM_PRETEND_VERSION", None)
     with tempfile.TemporaryDirectory(prefix="snn-opt-sdist-") as raw:

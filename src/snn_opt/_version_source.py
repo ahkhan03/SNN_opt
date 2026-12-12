@@ -18,6 +18,14 @@ from pathlib import Path
 # "unknown". ``reference.py`` copies ``__version__`` into every certified record.
 VERSION_NOT_DERIVED = "0.0.0+invalid.snn_opt.version.not.derived"
 
+# Only release tags name a version. The default describe matches any tag that
+# contains a digit, so a downstream pin such as ``paper/<slug>/<date>`` on the
+# nearest commit was parsed as a version and the derivation failed. The build
+# uses the same command (``pyproject.toml`` [tool.setuptools_scm.scm.git]);
+# tests/test_version.py checks that the two copies agree.
+RELEASE_DESCRIBE_COMMAND = ["git", "describe", "--dirty", "--tags", "--long",
+                            "--abbrev=40", "--match", "v[0-9]*"]
+
 
 def _checkout_root(src_dir: Path, package_dir: Path):
     """Return the project root when ``src_dir`` is a ``src`` layout of this package."""
@@ -87,7 +95,9 @@ def resolve_version():
                 # Defaults are guess-next-dev and node-and-date, the same
                 # defaults the build uses. Do not pass version_file: importing
                 # must not rewrite the tree.
-                derived = get_version(root=root)
+                derived = get_version(
+                    root=root,
+                    scm={"git": {"describe_command": RELEASE_DESCRIBE_COMMAND}})
             except Exception:
                 derived = None
         if (
