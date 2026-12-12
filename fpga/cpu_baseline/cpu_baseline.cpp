@@ -12,6 +12,7 @@
 #include "../kv260_v05/src/bench_support.hpp"
 #include "../kv260_v05/src/msrp_bundle.hpp"
 #include "../kv260_v05/src/v05_double_core.hpp"
+#include "../kv260_v09c_block/src/v09c_block_bundle.hpp"
 
 #include <cmath>
 #include <cstdint>
@@ -48,6 +49,12 @@ constexpr double INF = std::numeric_limits<double>::infinity();
 LEAN_NOINLINE static void gradient_step(double* x, const double* ax,
                                         const double* b, double k0, int n) {
     for (int i = 0; i < n; ++i) x[i] -= k0 * (ax[i] + b[i]);
+}
+
+LEAN_NOINLINE static void gradient_step_range(double* x, const double* ax,
+                                              const double* b, double k0,
+                                              int i0, int i1) {
+    for (int i = i0; i < i1; ++i) x[i] -= k0 * (ax[i] + b[i]);
 }
 
 // Optional section profile (-DLEAN_PROFILE): wall-clock seconds per section,
@@ -521,12 +528,10 @@ static void counters_json(Mode mode, const SolveResult& r, const Counters& c,
 
 // Same JSON object and schema as msrp_v05::print_latency_json, with the work
 // counters appended as extra keys (existing readers ignore unknown keys).
-static void print_latency(const Problem& q, int threads, int warmups,
-                          const std::vector<double>& secs,
-                          const std::array<std::uint64_t, 16>& t, Mode mode,
-                          const SolveResult& r, const Counters& c) {
-    char extra[512];
-    counters_json(mode, r, c, extra, sizeof extra);
+static void print_latency_extra(const Problem& q, int threads, int warmups,
+                                const std::vector<double>& secs,
+                                const std::array<std::uint64_t, 16>& t,
+                                const char* extra) {
     std::printf(
         "{\"schema\":\"msrp-v05-a53-latency-v1\",\"n\":%d,\"m\":%d,"
         "\"threads\":%d,\"warmups\":%d,\"clock\":\"CLOCK_MONOTONIC_RAW\","
@@ -547,6 +552,205 @@ static void print_latency(const Problem& q, int threads, int warmups,
     std::printf("]}\n");
 }
 
+static void print_latency(const Problem& q, int threads, int warmups,
+                          const std::vector<double>& secs,
+                          const std::array<std::uint64_t, 16>& t, Mode mode,
+                          const SolveResult& r, const Counters& c) {
+    char extra[512];
+    counters_json(mode, r, c, extra, sizeof extra);
+    print_latency_extra(q, threads, warmups, secs, t, extra);
+}
+
+// ---- block route (MSRPBK1) -----------------------------------------------
+// x+ = P_X(x - k0 (A x + b)) for exactly `iterations` steps, P_X the exact
+// Euclidean projection onto a product of blocks {lo <= z <= hi, 1'z = c}
+// (box only without the sum bit), in binary64. Blocks are contiguous from
+// coordinate 0; coordinates past the last block are free. tau comes from the
+// breakpoint scan the kernel uses (no sorting: L <= 8).
+constexpr int BLOCK_LEN_MAX = 8;
+constexpr std::uint32_t BLOCK_LEN_MASK = 0xF, BLOCK_HAS_SUM = 0x100;
+
+struct BlockRoute {
+    int n_blocks;
+    std::vector<int> start, len;     // per block
+    std::vector<unsigned char> sum;  // per block: sum bit
+    int covered;                     // coordinates inside blocks
+    const snn_v09c_blocks::BlockTable* t;
+};
+
+static BlockRoute prepare_blocks(const snn_v09c_blocks::BlockTable& t, int n) {
+    BlockRoute r;
+    r.n_blocks = t.n_blocks;
+    r.t = &t;
+    int at = 0;
+    for (int k = 0; k < t.n_blocks; ++k) {
+        const int L = static_cast<int>(t.words[k] & BLOCK_LEN_MASK);
+        if (L < 1 || L > BLOCK_LEN_MAX) {
+            std::fprintf(stderr, "block %d has length %d\n", k, L);
+            std::exit(2);
+        }
+        r.start.push_back(at);
+        r.len.push_back(L);
+        r.sum.push_back((t.words[k] & BLOCK_HAS_SUM) ? 1 : 0);
+        at += L;
+    }
+    if (at > n) {
+        std::fprintf(stderr, "blocks run past n\n");
+        std::exit(2);
+    }
+    r.covered = at;
+    return r;
+}
+
+static inline double clip_d(double v, double lo, double hi) {
+    return v < lo ? lo : (v > hi ? hi : v);
+}
+
+// One block: y[0..L) in place becomes the projection of y.
+LEAN_NOINLINE static void project_block(double* y, const double* lo,
+                                        const double* hi, int L, bool has_sum,
+                                        double c) {
+    double tau = 0.0;
+    if (has_sum) {
+        double bp[2 * BLOCK_LEN_MAX];
+        for (int u = 0; u < L; ++u) { bp[2 * u] = y[u] - hi[u]; bp[2 * u + 1] = y[u] - lo[u]; }
+        bool found = false;
+        double ta = 0.0, phia = 0.0;
+        for (int i = 0; i < 2 * L; ++i) {
+            double phi = 0.0;
+            for (int u = 0; u < L; ++u) phi += clip_d(y[u] - bp[i], lo[u], hi[u]);
+            if (phi >= c && (!found || bp[i] > ta)) { found = true; ta = bp[i]; phia = phi; }
+        }
+        if (!found) {  // infeasible total: the lowest breakpoint (all at hi)
+            ta = bp[0];
+            for (int i = 1; i < 2 * L; ++i) ta = bp[i] < ta ? bp[i] : ta;
+            tau = ta;
+        } else if (phia == c) {
+            tau = ta;
+        } else {
+            bool have_b = false;
+            double tb = 0.0;
+            for (int i = 0; i < 2 * L; ++i)
+                if (bp[i] > ta && (!have_b || bp[i] < tb)) { have_b = true; tb = bp[i]; }
+            int k = 0;
+            if (have_b)
+                for (int u = 0; u < L; ++u)
+                    if (y[u] - hi[u] <= ta && y[u] - lo[u] >= tb) ++k;
+            tau = k > 0 ? ta + (phia - c) / k : ta;  // k == 0: infeasible total
+        }
+    }
+    for (int u = 0; u < L; ++u) y[u] = clip_d(y[u] - tau, lo[u], hi[u]);
+}
+
+static SolveResult solve_blocks(const Lean& s, const BlockRoute& br, int threads) {
+    const Problem& q = *s.q;
+    const int n = s.n;
+    SolveResult out;
+    out.x = q.x0;
+    out.threads = 1;
+    std::vector<double> ax(static_cast<std::size_t>(s.nblk) * BLK);
+    const double* lo = br.t->lo.data();
+    const double* hi = br.t->hi.data();
+    const double* tot = br.t->total.data();
+    int observed = 1;
+    const int chunk = (s.nblk + threads - 1) / threads;
+    const int bchunk = (br.n_blocks + threads - 1) / threads;
+
+    auto body = [&](int tid) {
+        const int h0 = std::min(s.nblk, tid * chunk);
+        const int h1 = std::min(s.nblk, h0 + chunk);
+        const int k0b = std::min(br.n_blocks, tid * bchunk);
+        const int k1b = std::min(br.n_blocks, k0b + bchunk);
+        // Coordinates this thread owns in the projection phase: its blocks,
+        // plus the free tail on thread 0.
+        const int c0 = k0b < br.n_blocks ? br.start[k0b] : br.covered;
+        const int c1 = k1b < br.n_blocks ? br.start[k1b] : br.covered;
+        const int t1 = tid == 0 ? n : 0;
+        double* x = out.x.data();
+        for (int outer = 0; outer < q.iterations; ++outer) {
+            hessian_blocks(s.Ab.data(), x, ax.data(), n, h0, h1);
+#ifdef _OPENMP
+#pragma omp barrier
+#endif
+            if (c1 > c0) gradient_step_range(x, ax.data(), q.b.data(), q.k0, c0, c1);
+            for (int k = k0b; k < k1b; ++k)
+                project_block(x + br.start[k], lo + br.start[k], hi + br.start[k],
+                              br.len[k], br.sum[k] != 0, tot[k]);
+            if (t1) gradient_step_range(x, ax.data(), q.b.data(), q.k0, br.covered, t1);
+#ifdef _OPENMP
+#pragma omp barrier
+#endif
+        }
+        if (tid == 0) out.iterations_executed = q.iterations;
+    };
+
+#ifdef _OPENMP
+    if (threads > 1) {
+        omp_set_dynamic(0);
+        omp_set_num_threads(threads);
+#pragma omp parallel
+        {
+#pragma omp single
+            observed = omp_get_num_threads();
+            body(omp_get_thread_num());
+        }
+        if (observed != threads) out.status = 4;
+    } else {
+        body(0);
+    }
+#else
+    (void)threads;
+    body(0);
+#endif
+    out.threads = observed;
+    return out;
+}
+
+static int run_block_route(const char* bundle, const char* output,
+                           const msrp_v05::BenchOptions& options) {
+    Problem q;
+    snn_v09c_blocks::BlockTable table;
+    snn_v09c_blocks::load_block_bundle(bundle, MAX_DIM, q, table);
+    const BlockRoute br = prepare_blocks(table, q.n);
+    const Lean s = prepare(q);
+    const int threads = requested_threads();
+    char extra[64];
+    std::snprintf(extra, sizeof extra, "\"route\":\"blocks\",\"n_blocks\":%d",
+                  br.n_blocks);
+
+    SolveResult last;
+    for (int i = 0; i < options.warmups; ++i) last = solve_blocks(s, br, threads);
+
+    if (options.energy_repetitions > 0) {
+        msrp_v05::wait_for_go();
+        const std::uint64_t started = msrp_v05::monotonic_raw_ns();
+        for (int i = 0; i < options.energy_repetitions; ++i)
+            last = solve_blocks(s, br, threads);
+        const std::uint64_t finished = msrp_v05::monotonic_raw_ns();
+        msrp_v05::write_double_output(output, q.n, last.x, msrp_v05::telemetry(q, last));
+        std::printf(
+            "DONE REPS %d DURATION_SECONDS %.17g STATUS %d ROUTE blocks N_BLOCKS %d\n",
+            options.energy_repetitions,
+            static_cast<double>(finished - started) * 1e-9, last.status,
+            br.n_blocks);
+        std::fflush(stdout);
+        return last.status == 0 ? 0 : 3;
+    }
+
+    std::vector<double> latency;
+    latency.reserve(options.repetitions);
+    for (int i = 0; i < options.repetitions; ++i) {
+        const std::uint64_t started = msrp_v05::monotonic_raw_ns();
+        last = solve_blocks(s, br, threads);
+        const std::uint64_t finished = msrp_v05::monotonic_raw_ns();
+        latency.push_back(static_cast<double>(finished - started) * 1e-9);
+    }
+    const auto meta = msrp_v05::telemetry(q, last);
+    msrp_v05::write_double_output(output, q.n, last.x, meta);
+    print_latency_extra(q, last.threads, options.warmups, latency, meta, extra);
+    return last.status == 0 ? 0 : 3;
+}
+
 }  // namespace lean
 
 int main(int argc, char** argv) {
@@ -558,6 +762,16 @@ int main(int argc, char** argv) {
                      "[--energy-reps N]\n",
                      argv[0]);
         return 2;
+    }
+    if (snn_v09c_blocks::is_block_bundle(argv[1])) {
+        std::vector<char*> brest(argv, argv + 3);
+        for (int i = 3; i < argc; ++i) {
+            if (std::string(argv[i]) == "--mode" && i + 1 < argc) { ++i; continue; }
+            brest.push_back(argv[i]);
+        }
+        const msrp_v05::BenchOptions bopt = msrp_v05::parse_bench_options(
+            static_cast<int>(brest.size()), brest.data(), 3);
+        return run_block_route(argv[1], argv[2], bopt);
     }
     Mode mode = Mode::Canonical;
     std::vector<char*> rest(argv, argv + 3);

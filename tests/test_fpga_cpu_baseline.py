@@ -19,6 +19,7 @@ import numpy as np
 import pytest
 
 from fpga.kv260_v09_bram.tools.board.bundle import read_bundle, write_bundle
+from fpga.kv260_v09c_block.tools.board.block_bundle import write_block_bundle
 
 ROOT = Path(__file__).resolve().parents[1]
 LEAN = ROOT / "fpga" / "cpu_baseline"
@@ -229,3 +230,86 @@ def test_dykstra_matches_library_on_band_fleet(binaries, tmp_path, n, recorded):
     # iteration, up to 6% on the synthetic n=40 band).
     assert abs(got["rounds"] / iters - rounds_lib) < 0.08 * rounds_lib + 0.05
     assert got["row_steps"] > 0
+
+
+# ---- block route (MSRPBK1) ------------------------------------------------
+def _ref_block_solve(A, b, x0, k0, iters, sizes, lo, hi, total, has_sum):
+    """Straightforward double recurrence x+ = P_X(x - k0 (A x + b))."""
+    x = np.array(x0, float)
+    starts = np.concatenate([[0], np.cumsum(sizes)]).astype(int)
+    for _ in range(iters):
+        y = x - k0 * (A @ x + b)
+        z = y.copy()
+        for k, (a, e) in enumerate(zip(starts[:-1], starts[1:])):
+            yl, lo_k, h = y[a:e], lo[a:e], hi[a:e]
+            if not has_sum[k]:
+                z[a:e] = np.clip(yl, lo_k, h)
+                continue
+            bp = np.concatenate([yl - h, yl - lo_k])
+
+            def phi(t, yl=yl, lo_k=lo_k, h=h):
+                return np.clip(yl - t, lo_k, h).sum()
+
+            ta = max(t for t in bp if phi(t) >= total[k])
+            if phi(ta) == total[k]:
+                tau = ta
+            else:
+                tb = min(t for t in bp if t > ta)
+                kfree = int(np.sum((yl - h <= ta) & (yl - lo_k >= tb)))
+                tau = ta + (phi(ta) - total[k]) / kfree
+            z[a:e] = np.clip(yl - tau, lo_k, h)
+        x = z
+    return x
+
+
+def _block_case_counterexample(path):
+    A, b = np.eye(4), -np.array([64.0, -5.0, 9.0, 10.0])
+    args = dict(A=A, b=b, x0=np.full(4, 19.5), k0=1.0, iters=3, sizes=[4],
+                lo=np.full(4, 5.0), hi=np.full(4, 60.0), total=[78.0],
+                has_sum=[True])
+    write_block_bundle(path, args["A"], args["b"], args["x0"], args["k0"],
+                       args["iters"], args["sizes"], args["lo"], args["hi"],
+                       args["total"], args["has_sum"])
+    return args
+
+
+def _block_case_random(path, seed=5):
+    rng = np.random.default_rng(seed)
+    sizes = [1, 3, 8, 2, 5, 4, 6, 7]           # mixed lengths 1..8
+    has_sum = [True, True, True, False, True, True, True, True]
+    covered = sum(sizes)
+    n = covered + 3                              # free trailing coordinates
+    M = rng.standard_normal((n, n))
+    A = M @ M.T / n + 0.3 * np.eye(n)
+    k0 = 0.9 / np.linalg.eigvalsh(A).max()
+    b = rng.standard_normal(n)
+    lo = rng.uniform(-1.0, 0.0, n)
+    hi = lo + rng.uniform(0.5, 2.0, n)
+    total, a = [], 0
+    for L in sizes:
+        total.append(rng.uniform(lo[a:a + L].sum(), hi[a:a + L].sum()))
+        a += L
+    x0 = rng.uniform(-2.0, 3.0, n)
+    write_block_bundle(path, A, b, x0, k0, 200, sizes, lo, hi, total, has_sum)
+    return dict(A=A, b=b, x0=x0, k0=k0, iters=200, sizes=sizes, lo=lo, hi=hi,
+                total=total, has_sum=has_sum)
+
+
+@pytest.mark.parametrize("case", ["counterexample", "random"])
+@pytest.mark.parametrize("threads", [1, 4])
+def test_block_route_matches_numpy(binaries, tmp_path, case, threads):
+    bundle = tmp_path / "blk.bin"
+    args = (_block_case_counterexample(bundle) if case == "counterexample"
+            else _block_case_random(bundle))
+    n = len(args["x0"])
+    expect = _ref_block_solve(args["A"], args["b"], args["x0"], args["k0"],
+                              args["iters"], args["sizes"], args["lo"],
+                              args["hi"], args["total"], args["has_sum"])
+    got = run(binaries["bench"], bundle, tmp_path / "o.bin", threads)
+    assert got["route"] == "blocks" and got["n_blocks"] == len(args["sizes"])
+    assert got["threads"] == threads and got["status"] == 0
+    x, _ = read_output(tmp_path / "o.bin", n)
+    scale = max(1.0, np.max(np.abs(expect)))
+    assert np.max(np.abs(x - expect)) <= 1e-12 * scale
+    if case == "counterexample":
+        assert x.tolist() == [60.0, 5.0, 6.0, 7.0]

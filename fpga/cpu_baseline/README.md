@@ -21,7 +21,28 @@ dykstra) and extra trailing fields on the energy-mode `DONE` line. The 16
 telemetry words in the output file have no spare slot and are unchanged
 (word 14 still carries the v0.5 constant 64).
 
-## Modes
+## Block route (MSRPBK1)
+
+The harness dispatches on the bundle magic. `MSRPDL1` runs the row route
+above, unchanged. `MSRPBK1` (`fpga/kv260_v09c_block/src/v09c_block_bundle.hpp`,
+layout in `fpga/kv260_v09c_block/README.md`, "Bundles") runs the block route:
+the recurrence `x+ = P_X(x - k0 (A x + b))` for exactly `iterations` steps from
+`x0`, in binary64, where `P_X` is the exact projection onto a product of
+blocks `{lo <= z <= hi, 1'z = c}` (box only for a block without the sum bit).
+Blocks are contiguous from coordinate 0; coordinates past the last block are
+free (gradient step only). `tau` comes from the same breakpoint scan as the
+kernel (`phi` at the 2L breakpoints `y-hi`, `y-lo`; `t_a` the largest with
+`phi >= c`; `tau = t_a` on equality, else `t_a + (phi(t_a)-c)/k`), then
+`x = clip(y - tau, lo, hi)`; no sorting (L <= 8). The Hessian product reuses
+the row route's blocked kernel; with `OMP_NUM_THREADS > 1` the persistent team
+splits the matvec by output range and the projection by block, two barriers
+per iteration, and the result is bitwise equal to one thread. `--mode` is
+ignored. The stdout JSON is the usual object plus `"route":"blocks"` and
+`"n_blocks"` (no event counters); the output file holds final `x` in the
+same layout with the telemetry words of a solve with no events. Energy mode
+prints `DONE REPS .. DURATION_SECONDS .. STATUS .. ROUTE blocks N_BLOCKS ..`.
+
+## Modes (row route)
 
 - `canonical` (default): the canonical SNN-QP event sweep with the library
   core's semantics for scalar bounds plus explicit rows. Gradient step, then
@@ -72,6 +93,14 @@ The block and transposed copies are built once after loading, outside the timed 
 (the same status as the bundle load).
 
 ## Capability boundary
+
+Block route: `n <= 128`, `n_blocks <= 128`, block length 1..8, binary64, no
+rows or scalar box, no early stopping, no `k0` decay. It does not model the
+kernel's fixed-point arithmetic or event digest (it is the double-precision
+reference of the same algorithm, not a bit model), and infeasible block totals
+are not diagnosed (the tau scan falls back to a clipped point).
+
+Row route:
 
 - Problem class: dense `A`, scalar lower and/or upper bound, explicit rows
   (`m >= 1`), fixed horizon, no early stopping. No cones, no per-coordinate
