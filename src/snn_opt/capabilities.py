@@ -266,6 +266,10 @@ FPGA_BOUNDARIES = {
                           "fpga/kv260_v09_bram/evidence/board_2026-10-24_3a352d326c0a",
                           "fpga/kv260_v09_bram/evidence/ed_fleet_2026-10-24/README.md"),
         ball="absent", scaled_soc="absent"),
+    "fpga/kv260_v09c_block": dict(
+        _V0607, evidence=("fpga/kv260_v09c_block/README.md",
+                          "fpga/kv260_v09c_block/evidence/board_2026-12-13_bc1149dc74a2/README.md"),
+        ball="absent", scaled_soc="absent"),
     "fpga/kv260_v07": dict(
         _V0607, evidence=("fpga/kv260_v07/README.md",
                           "fpga/kv260_v07/evidence/board_2026-09-24_93eebcad9f2f/README.md"),

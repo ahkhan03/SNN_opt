@@ -40,6 +40,15 @@
 #   after; a POCS failure the library fixed with facets-in-sweep) and is
 #   reproduction-only for published numbers under matched-semantics
 #   goldens, never a new paper's headline arm.
+# - a feasible set that is a product of contiguous box-and-sum blocks
+#   (a box on every coordinate, at most one sum equality per block, block
+#   length <= 8, n <= 128, no other rows): fpga/kv260_v09c_block on its
+#   block route (proj_mode 1, qualified 2026-12-13, evidence in
+#   fpga/kv260_v09c_block/evidence/board_2026-12-13_bc1149dc74a2/). Do not
+#   encode such blocks as equality rows on v08 or v09b: their greedy
+#   one-halfspace sweep converges to a wrong point on box-intersect-sum
+#   blocks. The v09c row route is byte-identical to v09b and is not a
+#   routing target; row problems keep the bram_ lineage.
 # Every measured polyhedral arm still records n, m, and events per outer
 # iteration beside the package name. events/iter no longer selects the
 # route. It is kept for audit.
@@ -57,6 +66,11 @@ polyhedral:
   bram_boundary: fpga/kv260_v09_bram/README.md
   bram_datapath_width_source: fpga/kv260_v09_bram/src/dt.h
   bram_qualified: 2026-10-24
+  block_package: fpga/kv260_v09c_block
+  block_boundary: fpga/kv260_v09c_block/README.md
+  block_cpu_baseline: fpga/cpu_baseline/cpu_baseline.cpp
+  block_datapath_width_source: fpga/kv260_v09c_block/src/dt.h
+  block_qualified: 2026-12-13
 #
 # cpu_baseline: none means no qualified same-solver CPU harness exists for
 # that class; extend and requalify one (T-snn.10 point 2).

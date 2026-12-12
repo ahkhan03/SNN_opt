@@ -56,6 +56,11 @@ rejected configure keeps the previous one):
   outside [-32768, 32768) or NaN, or (sum blocks) a converted total outside
   [sum of converted lo, sum of converted hi].
 
+The configure error stays in the mailbox only until the next command: on a
+kernel with no accepted configure, a SOLVE after the rejected CONFIGURE
+reports `ERR_NOT_CONFIGURED` (4), as on v09b. The native driver therefore
+stops after a failed CONFIGURE, so its record carries the configure error (and `configure_error` in its JSON).
+
 Telemetry stays 16 words. On the block route words 5..12 mean: 5 = block
 projections that changed x (summed over iterations), 6 = of those, blocks
 with a sum, 7 / 8 = coordinates clipped to their lower / upper bound
@@ -105,10 +110,17 @@ binary point with no rounding; every quantity below is exact.
    result is lo_u (count a lower clip); else if `v > hi_u` it is hi_u
    (count an upper clip); else `dt(v)` (round to nearest even at 2^-24).
 
-Blocks are processed in index order; the block outputs overwrite x. A block
+Blocks are processed in index order; the block outputs overwrite x. In the
+hardware the gradient step writes y into a dedicated `block_y` buffer (as
+well as x), the projector reads only `block_y` and writes `block_out`, and a
+sequential loop then copies `block_out[0..covered)` into x, where `covered`
+is the sum of the block lengths. Free coordinates keep y. Keeping the
+projector's data-dependent indexing off the banked x array is what lets the
+route close timing; the result is the same as projecting x in place. A block
 "moved" when any output differs from its y_u. The event digest starts at
 the FNV-64 offset 14695981039346656037 and, for every moved block in order,
-folds `outer`, then `k` (block index), then the 48-bit tau raw integer
+folds `outer` (the 0-based outer iteration), then `k` (block index), then
+the 48-bit tau raw integer
 sign-extended to 64 bits, each with `h = (h ^ (w + 1)) * 1099511628211 mod
 2^64`. k0 decay (`k0_floor_f`, `decay_segment`) works on both routes exactly
 as on v09b.
@@ -124,14 +136,23 @@ an `MSRPDL1` bundle runs the row route.
 
 ## Status
 
-Under construction on `experiment/block-projection`. Not qualified; not in
-`fpga/CURRENT`. Qualification gates:
+Qualified 2026-12-13 (`evidence/board_2026-12-13_bc1149dc74a2/`, board app
+`snn_qp_v09c_200m_bc1149dc74a2`, `kernel_hz_measured` 199999998) and named in
+`fpga/CURRENT` as the polyhedral `block_` lineage. Gates:
 
 - gate 0: row route byte-identical to the v09b native oracle (raw state,
-  telemetry, mailbox) on the v06 fixtures, the square T bundles, and fleet
-  bundles, both launch modes;
-- gate 1: block route native oracle bit-identical to an independent integer
-  model written from this README on the paper fixture family;
-- gate 2: block route accuracy against the double solver (fixed K);
-- HLS C simulation = native; 200 MHz routed; board raw-word + telemetry
-  identity in both launch modes; `kria-clock` record; CPU baseline.
+  telemetry, mailbox), 28 cells in both launch modes;
+- gate 1: block route native oracle identical to an independent integer
+  model written from this README (`tools/int_model.py`), 110 cells;
+- gate 2: block route accuracy against the double solver on 280 recorded
+  block QPs (240 static, n 4..64; 40 closed loop, n up to 100), 280/280
+  within 1e-3 of the converged solution (`tools/gate2_accuracy.py`);
+- HLS C simulation = native; 200 MHz routed (WNS +0.006 ns); board
+  identity 30 row-route cells and 718 block-route cells (both launch modes)
+  with no failure; `kria-clock` OK; same-solver CPU baseline:
+  `fpga/cpu_baseline` runs MSRPBK1 bundles on the block route.
+
+Writing a block problem: `tools/board/block_adapter.py` (`pack_block_qp`)
+scales H and q into the state range and writes the bundle through
+`tools/board/block_bundle.py`; `tools/board/run_blocks.sh` is the board
+identity runner.

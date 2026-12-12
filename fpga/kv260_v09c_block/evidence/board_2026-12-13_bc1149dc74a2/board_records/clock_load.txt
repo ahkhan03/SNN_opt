@@ -1,0 +1,3 @@
+remove from slot 0 returns: 0 (Ok)
+snn_qp_v09c_200m_bc1149dc74a2: loaded to slot 0
+CLOCK OK app=snn_qp_v09c_200m_bc1149dc74a2 pl0_ref=249999998 kernel=200.000 MHz source=manifest

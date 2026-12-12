@@ -94,30 +94,30 @@ limits are read from each package's `env.yaml`. Values: **native** (in the
 kernel), **software** (the package states it stays host-side), **not_qualified**
 (present or unstated, but not board-qualified), **absent** (not provided).
 
-| Feature | `fpga/kv260_v05` | `fpga/kv260_v06` | `fpga/kv260_v07` | `fpga/kv260_v08` | `fpga/kv260_v09_bram` |
-|---|---|---|---|---|---|
-| rows | native | native | native | native | native |
-| scalar_lower_bound | native | native | native | native | native |
-| scalar_upper_bound | not_qualified | native | native | native | native |
-| box_only_m0 | not_qualified | not_qualified | not_qualified | not_qualified | not_qualified |
-| vector_bounds | not_qualified | not_qualified | not_qualified | not_qualified | not_qualified |
-| ball | absent | absent | native | absent | absent |
-| scaled_soc | absent | absent | native | absent | absent |
-| affine_subspace | absent | absent | software | absent | absent |
-| psd_spectral | absent | absent | software | absent | absent |
-| soc_lifts | absent | absent | software | absent | absent |
-| dykstra | absent | absent | software | absent | absent |
-| callbacks | absent | absent | software | absent | absent |
-| eigenbasis_mode | not_qualified | not_qualified | not_qualified | not_qualified | not_qualified |
-| `env.yaml` kernel | snn_qp_v05 | snn_qp_v06 | snn_qp_v07 | snn_qp_v08 | snn_qp_v09b |
-| `env.yaml` maximum_n | 64 | 1024 | 1024 | 1024 | 128 |
-| `env.yaml` maximum_m | 64 | 1024 | 1024 | 1024 | 128 |
-| `env.yaml` full_square_cap | - | 320 | 320 | 320 | - |
-| `env.yaml` cg_square_cap | - | 372 | 372 | 372 | - |
-| `env.yaml` stream_dimension_cap | - | 1024 | 1024 | 1024 | - |
-| current (`fpga/CURRENT`) | no | no | yes | yes | yes |
+| Feature | `fpga/kv260_v05` | `fpga/kv260_v06` | `fpga/kv260_v07` | `fpga/kv260_v08` | `fpga/kv260_v09_bram` | `fpga/kv260_v09c_block` |
+|---|---|---|---|---|---|---|
+| rows | native | native | native | native | native | native |
+| scalar_lower_bound | native | native | native | native | native | native |
+| scalar_upper_bound | not_qualified | native | native | native | native | native |
+| box_only_m0 | not_qualified | not_qualified | not_qualified | not_qualified | not_qualified | not_qualified |
+| vector_bounds | not_qualified | not_qualified | not_qualified | not_qualified | not_qualified | not_qualified |
+| ball | absent | absent | native | absent | absent | absent |
+| scaled_soc | absent | absent | native | absent | absent | absent |
+| affine_subspace | absent | absent | software | absent | absent | absent |
+| psd_spectral | absent | absent | software | absent | absent | absent |
+| soc_lifts | absent | absent | software | absent | absent | absent |
+| dykstra | absent | absent | software | absent | absent | absent |
+| callbacks | absent | absent | software | absent | absent | absent |
+| eigenbasis_mode | not_qualified | not_qualified | not_qualified | not_qualified | not_qualified | not_qualified |
+| `env.yaml` kernel | snn_qp_v05 | snn_qp_v06 | snn_qp_v07 | snn_qp_v08 | snn_qp_v09b | snn_qp_v09c |
+| `env.yaml` maximum_n | 64 | 1024 | 1024 | 1024 | 128 | 128 |
+| `env.yaml` maximum_m | 64 | 1024 | 1024 | 1024 | 128 | 128 |
+| `env.yaml` full_square_cap | - | 320 | 320 | 320 | - | - |
+| `env.yaml` cg_square_cap | - | 372 | 372 | 372 | - | - |
+| `env.yaml` stream_dimension_cap | - | 1024 | 1024 | 1024 | - | - |
+| current (`fpga/CURRENT`) | no | no | yes | yes | yes | yes |
 
-`fpga/CURRENT` names: `fpga/kv260_v07`, `fpga/kv260_v08`, `fpga/kv260_v09_bram`.
+`fpga/CURRENT` names: `fpga/kv260_v07`, `fpga/kv260_v08`, `fpga/kv260_v09_bram`, `fpga/kv260_v09c_block`.
 No eigenbasis FPGA package exists in this repository.
 
 Evidence cited per package:
@@ -127,3 +127,4 @@ Evidence cited per package:
 - `fpga/kv260_v07`: `fpga/kv260_v07/README.md`, `fpga/kv260_v07/evidence/board_2026-09-24_93eebcad9f2f/README.md`
 - `fpga/kv260_v08`: `fpga/kv260_v08/README.md`, `fpga/kv260_v08/evidence/board_2026-10-11_c2321d6f0833/README.md`
 - `fpga/kv260_v09_bram`: `fpga/kv260_v09_bram/README.md`, `fpga/kv260_v09_bram/evidence/board_2026-10-24_3a352d326c0a`, `fpga/kv260_v09_bram/evidence/ed_fleet_2026-10-24/README.md`
+- `fpga/kv260_v09c_block`: `fpga/kv260_v09c_block/README.md`, `fpga/kv260_v09c_block/evidence/board_2026-12-13_bc1149dc74a2/README.md`

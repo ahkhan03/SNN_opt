@@ -1,0 +1,16 @@
+{
+  "verdict": "OK",
+  "kernel_hz_measured": 199999998,
+  "source": "manifest",
+  "reason": null,
+  "note": null,
+  "app": "snn_qp_v09c_200m_bc1149dc74a2",
+  "measured_pl0_ref_hz": 249999998,
+  "historical": false,
+  "xclbin_sha256": "bab101df92d4e98d8b08e4c5567ee5493620c527358347192d7a3b66bab4bd29",
+  "xclbin_uuid": "3f998bbb-ee52-3baf-6d4b-97334fcf7abe",
+  "ratio": 0.8,
+  "timestamp": "2026-12-12T18:13:49Z",
+  "tool_version": "1",
+  "tool_sha256": "c04fd3b3dda7db89b26e4785776c094fa1451ca653c2f19947755a4b379b17f5"
+}

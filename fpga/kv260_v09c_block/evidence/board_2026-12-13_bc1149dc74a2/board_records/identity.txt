@@ -1,0 +1,34 @@
+MATCH <work>/results/identity/prob_6x18.oneshot.out error=0 route=FULL
+MATCH <work>/results/identity/prob_6x18.persistent.out error=0 route=FULL
+MATCH <work>/results/identity/prob_20x60.oneshot.out error=0 route=FULL
+MATCH <work>/results/identity/prob_20x60.persistent.out error=0 route=FULL
+MATCH <work>/results/identity/prob_64x64.oneshot.out error=0 route=FULL
+MATCH <work>/results/identity/prob_64x64.persistent.out error=0 route=FULL
+MATCH <work>/results/identity/fleet_n10_it2000.oneshot.out error=0 route=FULL
+MATCH <work>/results/identity/fleet_n10_it2000.persistent.out error=0 route=FULL
+MATCH <work>/results/identity/fleet_n40_it2000.oneshot.out error=0 route=FULL
+MATCH <work>/results/identity/fleet_n40_it2000.persistent.out error=0 route=FULL
+SKIP fleet_n160_it2000: n=160 exceeds package cap 128
+SKIP fleet_n320_it2000: n=320 exceeds package cap 128
+MATCH <work>/results/identity/square_T16_K2000.oneshot.out error=0 route=FULL
+MATCH <work>/results/identity/square_T16_K2000.persistent.out error=0 route=FULL
+MATCH <work>/results/identity/square_T32_K2000.oneshot.out error=0 route=FULL
+MATCH <work>/results/identity/square_T32_K2000.persistent.out error=0 route=FULL
+MATCH <work>/results/identity/square_T64_K2000.oneshot.out error=0 route=FULL
+MATCH <work>/results/identity/square_T64_K2000.persistent.out error=0 route=FULL
+MATCH <work>/results/identity/square_T80_K2000.oneshot.out error=0 route=FULL
+MATCH <work>/results/identity/square_T80_K2000.persistent.out error=0 route=FULL
+MATCH <work>/results/identity/square_T16_K30000.oneshot.out error=0 route=FULL
+MATCH <work>/results/identity/square_T16_K30000.persistent.out error=0 route=FULL
+MATCH <work>/results/identity/square_T32_K30000.oneshot.out error=0 route=FULL
+MATCH <work>/results/identity/square_T32_K30000.persistent.out error=0 route=FULL
+MATCH <work>/results/identity/square_T64_K30000.oneshot.out error=0 route=FULL
+MATCH <work>/results/identity/square_T64_K30000.persistent.out error=0 route=FULL
+MATCH <work>/results/identity/square_T80_K30000.oneshot.out error=0 route=FULL
+MATCH <work>/results/identity/square_T80_K30000.persistent.out error=0 route=FULL
+MATCH <work>/results/identity/decay_healthy_prob_6x18.oneshot.out error=0 route=FULL
+MATCH <work>/results/identity/decay_healthy_prob_6x18.persistent.out error=0 route=FULL
+MATCH <work>/results/identity/decay_stiff_square_T16_K2000.oneshot.out error=0 route=FULL
+MATCH <work>/results/identity/decay_stiff_square_T16_K2000.persistent.out error=0 route=FULL
+warm3_ok prob_6x18
+identity failures=0
